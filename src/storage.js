@@ -1,15 +1,18 @@
-import { doc, getDoc, setDoc } from "firebase/firestore";
-import { db } from "./firebase";
+import { supabase, BUCKET } from "./supabase";
 
-// Every piece of app data (users, videos, past papers, payment requests,
-// unlocks, settings) is stored as one document in the "phunzira" collection,
-// keyed by name. This mirrors how the original Claude-artifact prototype
-// stored things, just backed by a real shared database instead.
+// Every piece of app data (users, videos, books, past papers, access unlocks,
+// settings) is one row in the "app_data" table: key + JSON value.
+// Same idea as before, now stored in Supabase (Postgres).
 
 export async function loadJSON(key, fallback) {
   try {
-    const snap = await getDoc(doc(db, "phunzira", key));
-    return snap.exists() ? snap.data().value : fallback;
+    const { data, error } = await supabase
+      .from("app_data")
+      .select("value")
+      .eq("key", key)
+      .maybeSingle();
+    if (error) throw error;
+    return data ? data.value : fallback;
   } catch (e) {
     console.error("load failed:", key, e);
     return fallback;
@@ -18,8 +21,23 @@ export async function loadJSON(key, fallback) {
 
 export async function saveJSON(key, value) {
   try {
-    await setDoc(doc(db, "phunzira", key), { value });
+    const { error } = await supabase
+      .from("app_data")
+      .upsert({ key, value, updated_at: new Date().toISOString() });
+    if (error) throw error;
   } catch (e) {
     console.error("save failed:", key, e);
   }
+}
+
+// Uploads a real file (video / PDF) to Supabase Storage and returns its URL.
+export async function uploadFile(file) {
+  const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, "_");
+  const path = `${Date.now()}-${safeName}`;
+  const { error } = await supabase.storage
+    .from(BUCKET)
+    .upload(path, file, { contentType: file.type || undefined, upsert: false });
+  if (error) throw error;
+  const { data } = supabase.storage.from(BUCKET).getPublicUrl(path);
+  return data.publicUrl;
 }
